@@ -1,0 +1,7 @@
+psycopg2-binary
+python-telegram-bot>=20
+requests
+python-dotenv
+openpyxl
+img2pdf
+playwright
