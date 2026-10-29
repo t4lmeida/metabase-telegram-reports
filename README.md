@@ -1,93 +1,111 @@
-# Bot de Relatórios no Telegram
+# Telegram Reporting Bot
 
-Conjunto de scripts em Python que consulta um banco PostgreSQL (ERP) e um
-dashboard Metabase e entrega relatórios de **vendas**, **faturamento** e
-**produção** via Telegram e e-mail.
+🇧🇷 [Versão em português](README.pt-BR.md)
 
-## Componentes
+A set of Python scripts that queries a PostgreSQL database (ERP) and a Metabase
+dashboard and delivers **sales**, **billing** and **production** reports through
+Telegram and e-mail.
 
-| Arquivo | Função |
+## Components
+
+| File | Purpose |
 |---|---|
-| `telegram_bot.py` | Bot interativo com menus (Comercial / Produção) e controle de acesso por usuário |
-| `resumo_vendas_telegram.py` | Consulta e formatação do resumo de vendas |
-| `resumo_faturamento_telegram.py` | Consulta e formatação do faturamento (vendas, devoluções, bonificações) |
-| `resumo_producao_telegram.py` | Consulta e formatação da produção por setor, estoque e perdas |
-| `resumo_diario_producao_telegram.py` | Envio automático do resumo de produção do dia anterior (para cron) |
-| `resumo_diario_telegram.py` | Resumo diário (vendas, faturamento, produção) enviado a IDs específicos; para cron |
-| `vendas_diretoria.py` | Captura dashboards do Metabase (PDF + XLSX) e envia por e-mail e Telegram |
-| `config.py` | Leitura centralizada das variáveis de ambiente (`.env`) |
-| `periodos.py` | Cálculo dos períodos do bot (hoje, ontem, semana atual/passada, de domingo a sábado,, mês atual/passado) |
-| `queries.py` | Todas as consultas SQL (sem nenhuma regra de acesso) |
-| `relatorios_config.py` | Tempos, limites, painéis do Metabase e feriados do `vendas_diretoria.py` |
+| `telegram_bot.py` | Interactive bot with menus (Commercial / Production), period selection and per-user access control |
+| `resumo_vendas_telegram.py` | Sales summary query and formatting |
+| `resumo_faturamento_telegram.py` | Billing summary (sales, returns, bonuses) query and formatting |
+| `resumo_producao_telegram.py` | Production by sector, stock entry and lost pieces: query and formatting |
+| `resumo_diario_producao_telegram.py` | Sends the previous day's production summary (for cron) |
+| `resumo_diario_telegram.py` | Daily summary (sales, billing, production) sent to specific Telegram IDs; for cron |
+| `vendas_diretoria.py` | Captures Metabase dashboards (PDF + XLSX) and sends them by e-mail and Telegram |
+| `config.py` | Central reading of environment variables (`.env`) |
+| `periodos.py` | Period calculation for the bot (today, yesterday, current/last week from Sunday to Saturday, current/last month) |
+| `queries.py` | All SQL queries (no access rules in here) |
+| `relatorios_config.py` | Timeouts, limits, Metabase dashboards and holidays used by `vendas_diretoria.py` |
 
-## Instalação
+## Installation
 
 ```bash
 python -m venv venv && source venv/bin/activate
 pip install -r requirements.txt
-playwright install chromium      # apenas para vendas_diretoria.py
-cp .env.example .env             # e preencha os valores
+playwright install chromium      # only needed for vendas_diretoria.py
+cp .env.example .env             # then fill in the values
 ```
 
-## Uso
+## Usage
 
 ```bash
-python telegram_bot.py                          # bot interativo
-python resumo_diario_producao_telegram.py       # resumo D-1 (agendar no cron)
-python resumo_diario_telegram.py                # resumo de ontem para os IDs do .env
-python resumo_diario_telegram.py --dia hoje --dry-run   # só mostra, não envia
-python vendas_diretoria.py --modo ontem         # hoje | ontem | AAAA-MM-DD
+python telegram_bot.py                                  # interactive bot
+python resumo_diario_producao_telegram.py               # previous-day production summary (schedule with cron)
+python resumo_diario_telegram.py                        # yesterday's summaries for the IDs in .env
+python resumo_diario_telegram.py --dia hoje --dry-run   # print only, do not send
+python vendas_diretoria.py --modo ontem                 # hoje | ontem | YYYY-MM-DD
 ```
 
-## Configuração
+## Configuration
 
-Todas as credenciais ficam em variáveis de ambiente (ou `.env`). Veja
-`.env.example`. A whitelist fica em `BOT_PERMISSOES` (`.env`, lida pelo `config.py`) e é aplicada pelo `telegram_bot.py`; os módulos de consulta não validam usuários.
+All credentials live in environment variables (or in a `.env` file). See
+`.env.example`. **Each variable must fit on a single line**; lists are
+comma-separated, without quotes (e.g. `TELEGRAM_CHAT_IDS=111111111,222222222`).
 
-## Agendamento (cron)
+The user whitelist is defined in `BOT_PERMISSOES` (`.env`, read by `config.py`) and is
+enforced by `telegram_bot.py`. The query modules do not validate users.
 
-Resumo diário às 07:00, de terça a sábado (cobre o movimento de segunda a sexta):
+Example:
+
+```
+BOT_PERMISSOES={"111111111": ["comercial", "producao"], "222222222": ["comercial"]}
+```
+
+## Scheduling (cron)
+
+Daily summary at 07:00, Tuesday to Saturday (covers Monday to Friday activity):
 
 ```cron
-0 7 * * 2-6  cd /caminho/do/projeto && venv/bin/python resumo_diario_telegram.py
+0 7 * * 2-6  cd /path/to/project && venv/bin/python resumo_diario_telegram.py
 ```
 
-Quem recebe cada resumo é definido em `RESUMO_DIARIO_DESTINOS` (`.env`).
+Who receives each summary is set in `RESUMO_DIARIO_DESTINOS` (`.env`):
 
-## E-mail dos painéis do Metabase (`vendas_diretoria.py`)
+```
+RESUMO_DIARIO_DESTINOS={"111111111": ["vendas", "faturamento", "producao"], "222222222": ["vendas"]}
+```
 
-- Todos os painéis saem em **um único e-mail** para `EMAILS_DESTINATARIOS`, com o PDF de cada dashboard
-  (e as planilhas XLSX, se `ANEXAR_XLSX_NO_EMAIL = True` em `relatorios_config.py`).
-- `EMAILS_RESTRITOS` (opcional) recebe um e-mail separado **apenas com o PDF** dos painéis marcados
-  com `"para_restritos": True` em `relatorios_config.py` (por padrão, o dashboard GERAL).
-  Quem estiver nas duas listas recebe só o e-mail completo.
-- Se os anexos passarem de `LIMITE_EMAIL_MB`, o e-mail é dividido em partes (um painel nunca é cortado).
+Each summary is sent as its own Telegram message.
 
-## Como adicionar um novo resumo
+## Metabase e-mails (`vendas_diretoria.py`)
 
-O resumo diário (`resumo_diario_telegram.py`) e o bot usam um dicionário `RELATORIOS`, então um resumo
-novo exige quatro passos:
+- All dashboards go out in **a single e-mail** to `EMAILS_DESTINATARIOS`, with the PDF of each
+  dashboard (plus the XLSX spreadsheets if `ANEXAR_XLSX_NO_EMAIL = True` in `relatorios_config.py`).
+- `EMAILS_RESTRITOS` (optional) receives a separate e-mail with **only the PDF** of the dashboards
+  flagged with `"para_restritos": True` in `relatorios_config.py` (by default, the GERAL dashboard).
+  Anyone listed in both lists only receives the full e-mail.
+- If the attachments exceed `LIMITE_EMAIL_MB`, the e-mail is split into parts (a dashboard is never cut in half).
 
-1. **Consulta SQL** em `queries.py`, usando `%s` para a data inicial e a final.
-2. **Duas funções** em um arquivo novo (copie o `resumo_vendas_telegram.py` como base):
-   - `consultar_xxx(data_inicio, data_fim)`: recebe datas `AAAA-MM-DD` e devolve um dicionário (ou `None` em caso de erro);
-   - `formatar_mensagem_xxx(titulo, dados)`: devolve o texto em Markdown do Telegram.
-3. **Registro** em `resumo_diario_telegram.py`, no dicionário `RELATORIOS`:
+## Adding a new summary
+
+The daily summary script (`resumo_diario_telegram.py`) and the bot both use a `RELATORIOS`
+dictionary, so a new summary takes four steps:
+
+1. **SQL query** in `queries.py`, using `%s` for the start and end dates.
+2. **Two functions** in a new file (use `resumo_vendas_telegram.py` as a template):
+   - `consultar_xxx(data_inicio, data_fim)`: receives `YYYY-MM-DD` dates and returns a dictionary (or `None` on error);
+   - `formatar_mensagem_xxx(titulo, dados)`: returns the text in Telegram Markdown.
+3. **Registration** in `resumo_diario_telegram.py`, in the `RELATORIOS` dictionary:
    ```python
    "estoque": ("RESUMO DIÁRIO DE ESTOQUE", consultar_estoque, formatar_mensagem_estoque),
    ```
-4. **Destinatários** no `.env`:
+4. **Recipients** in `.env`:
    ```
    RESUMO_DIARIO_DESTINOS={"111111111": ["vendas", "estoque"]}
    ```
 
-Teste com `python resumo_diario_telegram.py --relatorios estoque --dry-run`.
+Test it with `python resumo_diario_telegram.py --relatorios estoque --dry-run`.
 
-Para aparecer também no bot interativo, adicione a entrada em `RELATORIOS` do `telegram_bot.py`, o botão
-no menu do módulo e o tratamento do clique. O menu de períodos funciona sozinho para o novo relatório.
+To also show it in the interactive bot, add an entry to `RELATORIOS` in `telegram_bot.py`, a button in
+the module menu and the click handling. The period menu works automatically for the new report.
 
-## Observações
+## Notes
 
-- As consultas SQL usam tabelas de um ERP específico (`schema_origem`, `PEDIDO_001`,
-  `NOTA_001`, `faccao3_001`...). Adapte-as ao seu esquema.
-- Nunca faça commit do arquivo `.env`.
+- The SQL queries target a specific ERP schema (`schema_origem`, `PEDIDO_001`,
+  `NOTA_001`, `faccao3_001`...). Adapt them to your own schema.
+- Never commit the `.env` file.
