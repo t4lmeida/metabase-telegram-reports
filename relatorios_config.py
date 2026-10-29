@@ -3,6 +3,13 @@
 Edite aqui para ajustar o vendas_diretoria.py sem mexer na lógica."""
 from config import METABASE_URL
 
+# E-mail: todos os painéis vão em UM e-mail só (PDFs de cada dashboard).
+# True  = anexa também as planilhas XLSX (aba "tabela") ao e-mail completo
+# False = só os PDFs
+ANEXAR_XLSX_NO_EMAIL = True
+# Se o total de anexos passar disso, o e-mail é dividido em partes (por painel)
+LIMITE_EMAIL_MB = 20
+
 # True  = guarda PDF/XLSX/PNG em ./saidas/AAAA-MM-DD/ (útil para conferir)
 # False = usa pasta temporária e apaga tudo depois do envio
 MANTER_ARQUIVOS_LOCAIS = False
@@ -46,6 +53,7 @@ CONFIG_PADRAO = {
 PAINEIS_E_ABAS = [
     {
         "nome_dashboard": "GERAL - Acompanhamento Mensal de Vendas",
+        "para_restritos": True,   # o PDF deste painel também vai para EMAILS_RESTRITOS
         "url": f"{METABASE_URL}/dashboard/16-acompanhamento-mensal-de-vendas-geral?data={{mes}}&dia={{dia}}&representante=&tab=50-meta-por-qtde&tipo_rep=00&tipo_rep=01",
         "itens": [
             {"aba": "Meta Por Qtde", "tipo": "print"},

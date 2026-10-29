@@ -1,131 +1,134 @@
-"""Todas as consultas SQL do projeto.
+"""Todas as consultas SQL do projeto, em um só lugar.
 
-As instruções utilizam um esquema fictício para demonstração de portfólio,
-preservando a lógica original de agregações, CTEs e cálculos de métricas.
-A autorização dos usuários é feita exclusivamente na camada do Telegram.
+Este módulo contém apenas texto SQL (parâmetros %s = datas inicial/final).
+Não há nenhuma regra de acesso aqui: a autorização dos usuários é feita
+somente no telegram_bot.py.
 """
 
 # ---- Vendas ----
 SQL_VENDAS = """
 SELECT 
-    COUNT(DISTINCT p.id_pedido) AS total_pedidos,
-    SUM(COALESCE(i.qtd_vendida, 0) + COALESCE(i.qtd_faturada, 0)) AS qtd_total_vendida,
-    SUM(COALESCE(i.qtd_vendida, 0)) AS qtd_pendente,
-    SUM(COALESCE(i.qtd_faturada, 0)) AS qtd_faturada,
-    SUM(COALESCE(i.qtd_cancelada, 0)) AS qtd_cancelada,
+    COUNT(DISTINCT PEDIDO.NUMERO) AS total_pedidos,
+    SUM(COALESCE(PED_ITEN.QTDE, 0) + COALESCE(PED_ITEN.QTDE_F, 0)) AS qtd_total_vendida,
+    SUM(COALESCE(PED_ITEN.QTDE, 0)) AS qtd_pendente,
+    SUM(COALESCE(PED_ITEN.QTDE_F, 0)) AS qtd_faturada,
+    SUM(COALESCE(PED_ITEN.QTDE_CANC, 0)) AS qtd_cancelada,
     SUM(
-        (COALESCE(i.preco_unitario, 0) * (COALESCE(i.qtd_vendida, 0) + COALESCE(i.qtd_faturada, 0))) - 
+        (COALESCE(PED_ITEN.PRECO, 0) * (COALESCE(PED_ITEN.QTDE, 0) + COALESCE(PED_ITEN.QTDE_F, 0))) - 
         (
-            (COALESCE(i.preco_unitario, 0) * (COALESCE(i.qtd_vendida, 0) + COALESCE(i.qtd_faturada, 0))) * 
-            (COALESCE(p.desconto_percentual + COALESCE(p.desconto_extra, 0), 0) / 100)
+            (COALESCE(PED_ITEN.PRECO, 0) * (COALESCE(PED_ITEN.QTDE, 0) + COALESCE(PED_ITEN.QTDE_F, 0))) * 
+            (COALESCE(PEDIDO.PER_DESC + COALESCE(PEDIDO.PERC_DESC_EMPENHO, 0), 0) / 100)
         )
     ) AS valor_liq_total
-FROM erp_vendas.pedidos p
-INNER JOIN erp_vendas.itens_pedido i ON (p.id_pedido = i.id_pedido)
+FROM schema_origem.PEDIDO_001 PEDIDO
+INNER JOIN schema_origem.PED_ITEN_001 PED_ITEN ON (PEDIDO.NUMERO = PED_ITEN.NUMERO)
 WHERE 1 = 1
-  AND (p.data_emissao >= %s) 
-  AND (p.data_emissao <= %s)
-  AND p.status_periodo >= '0' 
-  AND p.status_periodo <= '9999';
+  AND (PEDIDO.DT_EMISSAO >= %s) 
+  AND (PEDIDO.DT_EMISSAO <= %s)
+  AND PEDIDO.PERIODO >= '0' 
+  AND PEDIDO.PERIODO <= '9999';
 """
 
 # ---- Faturamento ----
 SQL_FATURAMENTO = """
-WITH consulta_faturamento AS MATERIALIZED (
-    -- Captura saídas padrão
+WITH consulta_tela AS MATERIALIZED (
     SELECT 
-        i.id_fatura,
-        i.quantidade,
-        i.valor_liquido,
-        n.tipo_movimento
-    FROM erp_faturamento.notas_fiscais nf  
-    INNER JOIN erp_faturamento.itens_nota i 
-        ON nf.id_fatura = i.id_fatura AND nf.serie = i.serie 
-    LEFT JOIN erp_faturamento.natureza_operacao n 
-        ON i.cod_natureza = n.cod_natureza
-    WHERE nf.id_filial IN (1, 2, 101, 102)  
-      AND i.valor_liquido > 0 
-      AND n.tipo_movimento IN ('V', 'D', 'B', 'C') 
-      AND i.tipo_item = 'P' 
-      AND nf.status_impressao IN ('N', 'S')
+        NOTAITEN.FATURA,
+        NOTAITEN.QTDE,
+        NOTAITEN.VALOR_LIQ,
+        NATUREZA.TIPO
+    FROM schema_origem.NOTA_001 NOTA  
+    INNER JOIN schema_origem.NOTAITEN_001 NOTAITEN 
+        ON NOTA.FATURA = NOTAITEN.FATURA AND NOTA.SERIE = NOTAITEN.SERIE 
+    INNER JOIN schema_origem.EMPRESA EMPRESA 
+        ON EMPRESA.EMP_ID = NOTA.EMP_ID 
+    LEFT JOIN schema_origem.NATUREZA_001 NATUREZA 
+        ON NOTAITEN.NATUREZA = NATUREZA.NATUREZA
+    WHERE NOTA.EMP_ID IN (1, 2, 101, 102)  
+      AND NOTAITEN.VALOR > 0 
+      AND NOTAITEN.EMPENHO = 'N' 
+      AND (NATUREZA.TIPO = 'V' OR NATUREZA.TIPO = 'D' OR NATUREZA.TIPO = 'B' OR NATUREZA.TIPO = 'C') 
+      AND NOTAITEN.TIPO_IT = 'P' 
+      AND (NOTA.IMPRESSO = 'N' OR NOTA.IMPRESSO = 'S')
       AND (
-          (n.tipo_movimento IN ('V', 'D', 'C') AND nf.data_emissao >= %s AND nf.data_emissao <= %s)
+          (NATUREZA.TIPO IN ('V', 'D', 'C') AND NOTA.DT_EMISSAO >= %s AND NOTA.DT_EMISSAO <= %s)
           OR
-          (n.tipo_movimento = 'B' AND nf.data_saida >= %s AND nf.data_saida <= %s)
+          (NATUREZA.TIPO = 'B' AND NOTA.DT_SAIDA >= %s AND NOTA.DT_SAIDA <= %s)
       )
 
     UNION ALL
 
-    -- Captura entradas e devoluções
     SELECT 
-        ie.numero_fatura AS id_fatura,
-        ie.quantidade,
-        ((COALESCE(ie.quantidade, 0) * COALESCE(ie.valor_unitario, 0)) - COALESCE(ie.desconto, 0)) AS valor_liquido,
-        ne.tipo_movimento
-    FROM erp_faturamento.notas_entrada nfe
-    INNER JOIN erp_faturamento.itens_nota_entrada ie 
-        ON nfe.numero_fiscal = ie.numero_fatura 
-       AND nfe.serie = ie.serie 
-       AND nfe.id_credor = ie.id_credor
-    LEFT JOIN erp_faturamento.natureza_operacao ne 
-        ON ie.cod_natureza = ne.cod_natureza
-    WHERE nfe.id_filial IN (1, 2, 101, 102)
-      AND ne.tipo_movimento IN ('D', 'C')
-      AND ie.tipo_item = 'P'
-      AND nfe.data_entrada >= %s 
-      AND nfe.data_entrada <= %s
+        NOTAITEN.NUMERO AS FATURA,
+        NOTAITEN.QTDE,
+        ((COALESCE(NOTAITEN.QTDE, 0) * COALESCE(NOTAITEN.VALOR, 0)) - COALESCE(NOTAITEN.DESCONTO, 0)) AS VALOR_LIQ,
+        NATUREZA.TIPO
+    FROM schema_origem.NOTA_ENTRA_001 NOTA
+    INNER JOIN schema_origem.EMPRESA EMPRESA 
+        ON EMPRESA.EMP_ID = NOTA.EMP_ID
+    INNER JOIN schema_origem.NF_ENTRA_ITEN_001 NOTAITEN 
+        ON NOTA.NOTAFISCAL = NOTAITEN.NUMERO 
+       AND NOTA.SERIE = NOTAITEN.SERIE 
+       AND NOTA.CREDOR = NOTAITEN.CODCRE
+    LEFT JOIN schema_origem.NATUREZA_001 NATUREZA 
+        ON NOTAITEN.NATUREZA = NATUREZA.NATUREZA
+    WHERE NOTA.EMP_ID IN (1, 2, 101, 102)
+      AND NATUREZA.TIPO IN ('D', 'C')
+      AND NOTAITEN.TIPO = 'P'
+      AND NOTA.DT_ENTRADA >= %s 
+      AND NOTA.DT_ENTRADA <= %s
 )
 SELECT 
-    COALESCE(SUM(CASE WHEN tipo_movimento = 'V' THEN quantidade ELSE 0 END), 0) AS qtd_vendas,
-    COALESCE(SUM(CASE WHEN tipo_movimento IN ('D', 'C') THEN quantidade ELSE 0 END), 0) AS qtd_devolucoes,
-    COALESCE(SUM(CASE WHEN tipo_movimento = 'B' THEN quantidade ELSE 0 END), 0) AS qtd_bonificacoes,
+    COALESCE(SUM(CASE WHEN TIPO = 'V' THEN QTDE ELSE 0 END), 0) AS qtd_vendas,
+    COALESCE(SUM(CASE WHEN TIPO = 'D' OR TIPO = 'C' THEN QTDE ELSE 0 END), 0) AS qtd_devolucoes,
+    COALESCE(SUM(CASE WHEN TIPO = 'B' THEN QTDE ELSE 0 END), 0) AS qtd_bonificacoes,
     (
-        COALESCE(SUM(CASE WHEN tipo_movimento = 'V' THEN quantidade ELSE 0 END), 0) -
-        COALESCE(SUM(CASE WHEN tipo_movimento IN ('D', 'C') THEN quantidade ELSE 0 END), 0) -
-        COALESCE(SUM(CASE WHEN tipo_movimento = 'B' THEN quantidade ELSE 0 END), 0)
+        COALESCE(SUM(CASE WHEN TIPO = 'V' THEN QTDE ELSE 0 END), 0) -
+        COALESCE(SUM(CASE WHEN TIPO = 'D' OR TIPO = 'C' THEN QTDE ELSE 0 END), 0) -
+        COALESCE(SUM(CASE WHEN TIPO = 'B' THEN QTDE ELSE 0 END), 0)
     ) AS qtd_liquida,
 
-    COALESCE(SUM(CASE WHEN tipo_movimento = 'V' THEN valor_liquido ELSE 0 END), 0) AS valor_vendas,
-    COALESCE(SUM(CASE WHEN tipo_movimento IN ('D', 'C') THEN valor_liquido ELSE 0 END), 0) AS valor_devolucoes,
-    COALESCE(SUM(CASE WHEN tipo_movimento = 'B' THEN valor_liquido ELSE 0 END), 0) AS valor_bonificacoes,
+    COALESCE(SUM(CASE WHEN TIPO = 'V' THEN VALOR_LIQ ELSE 0 END), 0) AS valor_vendas,
+    COALESCE(SUM(CASE WHEN TIPO = 'D' OR TIPO = 'C' THEN VALOR_LIQ ELSE 0 END), 0) AS valor_devolucoes,
+    COALESCE(SUM(CASE WHEN TIPO = 'B' THEN VALOR_LIQ ELSE 0 END), 0) AS valor_bonificacoes,
     (
-        COALESCE(SUM(CASE WHEN tipo_movimento = 'V' THEN valor_liquido ELSE 0 END), 0) -
-        COALESCE(SUM(CASE WHEN tipo_movimento IN ('D', 'C') THEN valor_liquido ELSE 0 END), 0) -
-        COALESCE(SUM(CASE WHEN tipo_movimento = 'B' THEN valor_liquido ELSE 0 END), 0)
+        COALESCE(SUM(CASE WHEN TIPO = 'V' THEN VALOR_LIQ ELSE 0 END), 0) -
+        COALESCE(SUM(CASE WHEN TIPO = 'D' OR TIPO = 'C' THEN VALOR_LIQ ELSE 0 END), 0) -
+        COALESCE(SUM(CASE WHEN TIPO = 'B' THEN VALOR_LIQ ELSE 0 END), 0)
     ) AS receita_liquida
-FROM consulta_faturamento;
+FROM consulta_tela;
 """
 
 # ---- Produção ----
 SQL_PRODUCAO_SETOR = """
 SELECT 
-    COALESCE(s.descricao, a.id_ordem) AS setor_desc,
-    CASE WHEN a.cod_cliente = '00001' THEN 'Produção Interna' ELSE 'Produção Externa' END AS tipo_producao,
+    COALESCE(fluxo.descricao, fc31.op) AS setor_desc,
+    CASE WHEN fc31.CODCLI = '00001' THEN 'Produção Interna' ELSE 'Produção Externa' END AS tipo_producao,
     SUM(
-        COALESCE(a.qtd_boa, 0) + 
-        COALESCE(a.qtd_segunda_qualidade, 0) + 
-        COALESCE(a.qtd_incompleta, 0) + 
-        COALESCE(a.qtd_perdida, 0)
+        COALESCE(fc31.QUANT, 0) + 
+        COALESCE(fc31.QUANT_2, 0) + 
+        COALESCE(fc31.QUANT_I, 0) + 
+        COALESCE(fc31.QUANT_F, 0)
     ) AS total_quant
-FROM erp_producao.apontamentos a 
-LEFT JOIN erp_producao.setores s ON (s.id_setor = a.id_ordem)
-WHERE a.data_apontamento >= %s AND a.data_apontamento <= %s
-GROUP BY a.id_ordem, s.descricao, tipo_producao
-ORDER BY a.id_ordem, tipo_producao;
+FROM schema_origem.faccao3_001 fc31 
+LEFT JOIN schema_origem.cadfluxo_001 fluxo ON (fluxo.codigo = fc31.op)
+WHERE fc31.dt_lan >= %s AND fc31.dt_lan <= %s
+GROUP BY fc31.op, fluxo.descricao, tipo_producao
+ORDER BY fc31.op, tipo_producao;
 """
 
 SQL_ESTOQUE_ENTRADA = """
 SELECT 
-    COALESCE(SUM(COALESCE(a.qtd_boa, 0)), 0) AS q1,
-    COALESCE(SUM(COALESCE(a.qtd_segunda_qualidade, 0)), 0) AS q2
-FROM erp_producao.apontamentos a
-WHERE a.id_ordem = '90' 
-  AND a.data_apontamento >= %s AND a.data_apontamento <= %s;
+    COALESCE(SUM(COALESCE(fc31.QUANT, 0)), 0) AS q1,
+    COALESCE(SUM(COALESCE(fc31.QUANT_2, 0)), 0) AS q2
+FROM schema_origem.faccao3_001 fc31
+WHERE fc31.op = '90' 
+  AND fc31.dt_lan >= %s AND fc31.dt_lan <= %s;
 """
 
 SQL_PECAS_PERDIDAS = """
 SELECT 
-    COALESCE(SUM(COALESCE(a.qtd_perdida, 0)), 0) AS total_perdidas
-FROM erp_producao.apontamentos a
-WHERE a.data_apontamento >= %s AND a.data_apontamento <= %s;
+    COALESCE(SUM(COALESCE(fc31.QUANT_F, 0)), 0) AS total_perdidas
+FROM schema_origem.faccao3_001 fc31
+WHERE fc31.dt_lan >= %s AND fc31.dt_lan <= %s;
 """

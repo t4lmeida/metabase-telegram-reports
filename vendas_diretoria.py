@@ -45,6 +45,7 @@ from config import (
     SMTP_USER as USUARIO_SMTP,
     SMTP_PASSWORD as SENHA_EMAIL_REMETENTE,
     EMAILS_DESTINATARIOS,
+    EMAILS_RESTRITOS,
     exigir,
 )
 from relatorios_config import (
@@ -53,6 +54,8 @@ from relatorios_config import (
     CONFIG_PADRAO,
     PAINEIS_E_ABAS,
     FERIADOS,
+    ANEXAR_XLSX_NO_EMAIL,
+    LIMITE_EMAIL_MB,
 )
 
 # ==========================================
@@ -314,6 +317,8 @@ def varrer_e_capturar_paineis(data_ref, enviar_email=True, chats_telegram=None):
         obrigatorias += ["SMTP_SERVER", "SMTP_USER", "SMTP_PASSWORD", "EMAIL_REMETENTE", "EMAILS_DESTINATARIOS"]
     exigir(*obrigatorias)
     enviados = 0
+    pacotes = []   # resultado de cada painel, para o e-mail consolidado
+    pastas = []    # pastas temporárias (apagadas só depois do envio dos e-mails)
 
     cfg_global = montar_config()
 
@@ -449,8 +454,12 @@ def varrer_e_capturar_paineis(data_ref, enviar_email=True, chats_telegram=None):
                         anexos.append(xlsx)
 
                     if anexos:
-                        if enviar_email:
-                            enviar_email_com_anexos(nome_painel, anexos, avisos, cfg_painel, data_ref)
+                        pacotes.append({
+                            "nome": nome_painel,
+                            "anexos": anexos,
+                            "avisos": avisos,
+                            "restrito": bool(painel.get("para_restritos")),
+                        })
                         for anexo in anexos:
                             caminho_anexo = Path(anexo)
                             if caminho_anexo.suffix.lower() == ".pdf":
@@ -461,73 +470,147 @@ def varrer_e_capturar_paineis(data_ref, enviar_email=True, chats_telegram=None):
                     else:
                         print("    [Aviso] Nada para enviar neste painel.")
                 finally:
-                    if not MANTER_ARQUIVOS_LOCAIS:
-                        shutil.rmtree(pasta, ignore_errors=True)
+                    pastas.append(pasta)  # só é apagada depois do envio dos e-mails
 
         except Exception as e:
             print(f"Erro geral no processo: {e}")
         finally:
             browser.close()
 
+    # Um único e-mail (por grupo de destinatários) com todos os painéis
+    try:
+        if enviar_email and pacotes:
+            enviar_emails_consolidados(pacotes, data_ref)
+    finally:
+        if not MANTER_ARQUIVOS_LOCAIS:
+            for pasta in pastas:
+                shutil.rmtree(pasta, ignore_errors=True)
+
     return enviados
 
 
 # ------------------------------------------
-# E-mail
+# E-mail (um e-mail por grupo de destinatários, com todos os painéis)
 # ------------------------------------------
-def montar_email(nome_painel, anexos, avisos, data_ref):
+def _tamanho_mb(caminho):
+    return Path(caminho).stat().st_size / 1024 / 1024
+
+
+def _selecionar_anexos(pacote, restrito):
+    """PDF sempre. XLSX só no e-mail completo e se ANEXAR_XLSX_NO_EMAIL estiver ligado."""
+    selecionados = []
+    for anexo in pacote["anexos"]:
+        sufixo = Path(anexo).suffix.lower()
+        if sufixo == ".pdf" or (sufixo == ".xlsx" and ANEXAR_XLSX_NO_EMAIL and not restrito):
+            selecionados.append(anexo)
+    return selecionados
+
+
+def _dividir_em_lotes(itens, limite_mb):
+    """Agrupa painéis em lotes sem passar do limite de tamanho (um painel nunca é dividido)."""
+    lotes, atual, tamanho = [], [], 0.0
+    for item in itens:
+        peso = sum(_tamanho_mb(a) for a in item["anexos"])
+        if atual and tamanho + peso > limite_mb:
+            lotes.append(atual)
+            atual, tamanho = [], 0.0
+        atual.append(item)
+        tamanho += peso
+    if atual:
+        lotes.append(atual)
+    return lotes
+
+
+def montar_email(assunto, destinatarios, itens, data_ref, parte=1, total_partes=1):
     msg = MIMEMultipart()
-    msg["Subject"] = f"📊 {nome_painel} - {data_ref:%d/%m/%Y}"
+    sufixo = f" (parte {parte}/{total_partes})" if total_partes > 1 else ""
+    msg["Subject"] = f"📊 {assunto} - {data_ref:%d/%m/%Y}{sufixo}"
     msg["From"] = EMAIL_REMETENTE
-    msg["To"] = ", ".join(EMAILS_DESTINATARIOS)
+    msg["To"] = ", ".join(destinatarios)
     msg["Date"] = formatdate(localtime=True)
 
-    lista = "".join(
-        f"<li>{html.escape(Path(a).name)} ({Path(a).stat().st_size / 1024 / 1024:.1f} MB)</li>" for a in anexos
-    )
-    bloco_avisos = ""
-    if avisos:
-        bloco_avisos = (
-            "<p style='color:#b00020;'><b>Atenção:</b></p><ul>"
-            + "".join(f"<li>{html.escape(a)}</li>" for a in avisos)
-            + "</ul>"
+    blocos = ""
+    for item in itens:
+        arquivos = "".join(
+            f"<li>{html.escape(Path(a).name)} ({_tamanho_mb(a):.1f} MB)</li>" for a in item["anexos"]
         )
+        avisos = ""
+        if item.get("avisos"):
+            avisos = (
+                "<p style='color:#b00020;'><b>Atenção:</b></p><ul>"
+                + "".join(f"<li>{html.escape(a)}</li>" for a in item["avisos"])
+                + "</ul>"
+            )
+        blocos += f"<p><b>{html.escape(item['nome'])}</b></p><ul>{arquivos}</ul>{avisos}"
 
     corpo = f"""
     <html><body style="font-family: Arial, sans-serif; color: #333;">
     <p>Olá, prezados(as),</p>
-    <p>Segue em anexo o relatório do painel <b>{html.escape(nome_painel)}</b>,
-    referente a <b>{data_ref:%d/%m/%Y}</b>.</p>
-    <p>Arquivos anexados:</p>
-    <ul>{lista}</ul>
-    {bloco_avisos}
+    <p>Seguem em anexo os relatórios referentes a <b>{data_ref:%d/%m/%Y}</b>.</p>
+    {blocos}
     <p><em>Relatório gerado automaticamente pelo sistema corporativo interno.</em></p>
     </body></html>
     """
     msg.attach(MIMEText(corpo, "html", "utf-8"))
 
     tipos = {".pdf": "pdf", ".xlsx": "vnd.openxmlformats-officedocument.spreadsheetml.sheet"}
-    for caminho in anexos:
-        caminho = Path(caminho)
-        with open(caminho, "rb") as f:
-            parte = MIMEApplication(f.read(), _subtype=tipos[caminho.suffix.lower()])
-        parte.add_header("Content-Disposition", "attachment", filename=caminho.name)
-        msg.attach(parte)
+    for item in itens:
+        for caminho in item["anexos"]:
+            caminho = Path(caminho)
+            with open(caminho, "rb") as f:
+                parte_anexo = MIMEApplication(f.read(), _subtype=tipos[caminho.suffix.lower()])
+            parte_anexo.add_header("Content-Disposition", "attachment", filename=caminho.name)
+            msg.attach(parte_anexo)
     return msg
 
 
-def enviar_email_com_anexos(nome_painel, anexos, avisos, cfg, data_ref):
-    print(f"Enviando e-mail para o painel: {nome_painel}")
-    msg = montar_email(nome_painel, anexos, avisos, data_ref)
+def enviar_emails_consolidados(pacotes, data_ref):
+    """Envia 1 e-mail com todos os painéis para EMAILS_DESTINATARIOS e, se houver,
+    1 e-mail só com o PDF dos painéis 'para_restritos' para EMAILS_RESTRITOS."""
+    completos = list(EMAILS_DESTINATARIOS)
+    restritos = [e for e in EMAILS_RESTRITOS if e not in completos]  # sem duplicar quem já recebe tudo
+
+    envios = []
+
+    itens = [
+        {"nome": p["nome"], "anexos": _selecionar_anexos(p, False), "avisos": p["avisos"]}
+        for p in pacotes
+    ]
+    itens = [i for i in itens if i["anexos"]]
+    if completos and itens:
+        envios.append(("Relatórios de Vendas", completos, itens))
+
+    itens_r = [
+        {"nome": p["nome"], "anexos": _selecionar_anexos(p, True), "avisos": []}
+        for p in pacotes if p["restrito"]
+    ]
+    itens_r = [i for i in itens_r if i["anexos"]]
+    if restritos:
+        if itens_r:
+            assunto = itens_r[0]["nome"] if len(itens_r) == 1 else "Relatórios de Vendas"
+            envios.append((assunto, restritos, itens_r))
+        else:
+            print("    [Aviso] Nenhum PDF disponível para os destinatários restritos.")
+
+    if not envios:
+        print("    [Aviso] Nada para enviar por e-mail.")
+        return
+
     try:
-        with smtplib.SMTP(SMTP_SERVER, SMTP_PORT, timeout=cfg["timeout_smtp_s"]) as server:
+        with smtplib.SMTP(SMTP_SERVER, SMTP_PORT, timeout=CONFIG_PADRAO["timeout_smtp_s"]) as server:
             server.starttls()
             server.login(USUARIO_SMTP, SENHA_EMAIL_REMETENTE)
-            server.sendmail(EMAIL_REMETENTE, EMAILS_DESTINATARIOS, msg.as_string())
-        print("    [Sucesso] E-mail enviado com sucesso!")
-
+            for assunto, destinos, itens_envio in envios:
+                lotes = _dividir_em_lotes(itens_envio, LIMITE_EMAIL_MB)
+                for i, lote in enumerate(lotes, start=1):
+                    try:
+                        msg = montar_email(assunto, destinos, lote, data_ref, i, len(lotes))
+                        server.sendmail(EMAIL_REMETENTE, destinos, msg.as_string())
+                        print(f"    [Sucesso] E-mail '{assunto}' ({i}/{len(lotes)}) enviado a {len(destinos)} destinatário(s)")
+                    except Exception as e:
+                        print(f"    [Erro] Falha ao enviar o e-mail '{assunto}' ({i}/{len(lotes)}): {e}")
     except Exception as e:
-        print(f"    [Erro] Falha ao enviar e-mail: {e}")
+        print(f"    [Erro] Falha na conexão SMTP: {e}")
 
 
 def gerar_relatorio_completo(data_ref=None, chats=None):

@@ -17,6 +17,7 @@ from telegram.ext import (
 from resumo_faturamento_telegram import gerar_resumo_faturamento, formatar_mensagem as formatar_faturamento
 from resumo_vendas_telegram import consultar_vendas, formatar_mensagem_vendas
 from resumo_producao_telegram import executar_consultas_producao, formatar_mensagem_producao
+from periodos import PERIODOS, calcular_periodo, formatar_intervalo
 
 # Configuração de Logs
 logging.basicConfig(
@@ -38,7 +39,24 @@ from config import TELEGRAM_BOT_TOKEN, PERMISSOES_POR_USUARIO, USUARIOS_AUTORIZA
 _lock_relatorio_pdf = asyncio.Lock()
 
 # Estados da Conversa
-MENU_PRINCIPAL, MENU_COMERCIAL, MENU_PRODUCAO, SUBMENU_VENDAS = range(4)
+MENU_PRINCIPAL, MENU_COMERCIAL, MENU_PRODUCAO, SUBMENU_PERIODO = range(4)
+
+# Relatórios disponíveis. Todos usam o mesmo menu de períodos.
+RELATORIOS = {
+    "faturamento": {
+        "nome": "📊 Faturamento", "titulo": "FATURAMENTO", "modulo": "comercial",
+        "consultar": gerar_resumo_faturamento, "formatar": formatar_faturamento,
+    },
+    "vendas": {
+        "nome": "🛍️ Vendas", "titulo": "RELATÓRIO DE VENDAS", "modulo": "comercial",
+        "consultar": consultar_vendas, "formatar": formatar_mensagem_vendas,
+        "pdf": True,  # mostra também a opção de relatório completo em PDF
+    },
+    "producao": {
+        "nome": "🏭 Resumo Geral da Produção", "titulo": "RESUMO DE PRODUÇÃO", "modulo": "producao",
+        "consultar": executar_consultas_producao, "formatar": formatar_mensagem_producao,
+    },
+}
 
 
 # ==========================================
@@ -91,6 +109,45 @@ async def _mostrar_menu_comercial(query):
     return MENU_COMERCIAL
 
 
+async def _mostrar_menu_producao(query):
+    teclado = [
+        [InlineKeyboardButton("📋 Resumo Geral da Produção", callback_data="prod_geral")],
+        [InlineKeyboardButton("⬅️ Voltar ao Início", callback_data="voltar_inicio")]
+    ]
+    await query.edit_message_text(
+        text="🏭 *Módulo de Produção*\n\nSelecione a opção desejada:",
+        reply_markup=InlineKeyboardMarkup(teclado),
+        parse_mode="Markdown"
+    )
+    return MENU_PRODUCAO
+
+
+async def _mostrar_menu_periodo(query, context, relatorio):
+    """Menu de períodos, igual para Faturamento, Vendas e Produção."""
+    cfg = RELATORIOS[relatorio]
+    context.user_data["relatorio"] = relatorio
+
+    def botao(codigo):
+        emoji, rotulo = PERIODOS[codigo]
+        return InlineKeyboardButton(f"{emoji} {rotulo}", callback_data=f"per_{codigo}")
+
+    teclado = [
+        [botao("hoje"), botao("ontem")],
+        [botao("semana_atual"), botao("semana_passada")],
+        [botao("mes_atual"), botao("mes_passado")],
+    ]
+    if cfg.get("pdf"):
+        teclado.append([InlineKeyboardButton("🌐 Todos (Relatório Completo em PDF)", callback_data="vendas_todos")])
+    teclado.append([InlineKeyboardButton("⬅️ Voltar", callback_data="voltar_modulo")])
+
+    await query.edit_message_text(
+        text=f"{cfg['nome']}\n\nEscolha o período:",
+        reply_markup=InlineKeyboardMarkup(teclado),
+        parse_mode="Markdown"
+    )
+    return SUBMENU_PERIODO
+
+
 async def tratar_menu_principal(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Navegação no Menu Principal com validação dinâmica da Camada 2."""
     query = update.callback_query
@@ -115,16 +172,7 @@ async def tratar_menu_principal(update: Update, context: ContextTypes.DEFAULT_TY
         return await _mostrar_menu_comercial(query)
 
     elif dados == "menu_producao":
-        teclado = [
-            [InlineKeyboardButton("📋 Resumo Geral da Produção", callback_data="prod_geral")],
-            [InlineKeyboardButton("⬅️ Voltar ao Início", callback_data="voltar_inicio")]
-        ]
-        await query.edit_message_text(
-            text="🏭 *Módulo de Produção*\n\nSelecione a opção desejada:",
-            reply_markup=InlineKeyboardMarkup(teclado),
-            parse_mode="Markdown"
-        )
-        return MENU_PRODUCAO
+        return await _mostrar_menu_producao(query)
 
 
 async def tratar_menu_comercial(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -135,79 +183,85 @@ async def tratar_menu_comercial(update: Update, context: ContextTypes.DEFAULT_TY
 
     if dados == "voltar_inicio":
         return await entrada_mensagem(update, context)
-
     elif dados == "com_faturamento":
-        hoje = datetime.date.today().strftime("%Y-%m-%d")
-        dados_fat = gerar_resumo_faturamento(hoje, hoje)
-        msg = formatar_faturamento(f"FATURAMENTO DIÁRIO ({datetime.date.today().strftime('%d/%m/%Y')})", dados_fat)
-        await query.edit_message_text(text=msg, parse_mode="Markdown")
-        return ConversationHandler.END
-
+        return await _mostrar_menu_periodo(query, context, "faturamento")
     elif dados == "com_vendas":
-        teclado = [
-            [InlineKeyboardButton("📅 Diário (Texto)", callback_data="vendas_diario")],
-            [InlineKeyboardButton("📊 Semanal (Texto)", callback_data="vendas_semanal")],
-            [InlineKeyboardButton("📈 Mensal (Texto)", callback_data="vendas_mensal")],
-            [InlineKeyboardButton("🌐 Todos (Relatório Completo em PDF)", callback_data="vendas_todos")],
-            [InlineKeyboardButton("⬅️ Voltar", callback_data="voltar_comercial")]
-        ]
-        await query.edit_message_text(
-            text="🛍️ *Módulo de Vendas*\n\nEscolha o período ou formato:",
-            reply_markup=InlineKeyboardMarkup(teclado),
-            parse_mode="Markdown"
-        )
-        return SUBMENU_VENDAS
+        return await _mostrar_menu_periodo(query, context, "vendas")
 
 
-async def tratar_submenu_vendas(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Trata as opções de Vendas."""
+async def tratar_submenu_periodo(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Trata a escolha do período (e o PDF completo, nas Vendas)."""
     query = update.callback_query
     await query.answer()
     dados = query.data
+    user_id = str(query.from_user.id)
 
-    if dados == "voltar_comercial":
-        return await _mostrar_menu_comercial(query)
-
-    hoje_dt = datetime.date.today()
-    hoje = hoje_dt.strftime("%Y-%m-%d")
-
-    if dados == "vendas_diario":
-        res = consultar_vendas(hoje, hoje)
-        texto = formatar_mensagem_vendas(f"RELATÓRIO DE VENDAS DIÁRIO ({hoje_dt.strftime('%d/%m/%Y')})", res)
-        await query.edit_message_text(text=texto, parse_mode="Markdown")
+    relatorio = context.user_data.get("relatorio")
+    if relatorio not in RELATORIOS:
+        await query.edit_message_text(text="⌛ Sessão expirada. Envie /menu para reiniciar.")
         return ConversationHandler.END
+    cfg = RELATORIOS[relatorio]
 
-    elif dados == "vendas_semanal":
-        inicio_semana = (hoje_dt - datetime.timedelta(days=hoje_dt.weekday())).strftime("%Y-%m-%d")
-        res = consultar_vendas(inicio_semana, hoje)
-        texto = formatar_mensagem_vendas("RELATÓRIO DE VENDAS SEMANAL", res)
-        await query.edit_message_text(text=texto, parse_mode="Markdown")
-        return ConversationHandler.END
+    # Camada 2: reconfere o módulo a cada ação (botões antigos continuam clicáveis)
+    if cfg["modulo"] not in PERMISSOES_POR_USUARIO.get(user_id, []):
+        await query.answer("⛔ Você não possui acesso a este módulo específico.", show_alert=True)
+        return SUBMENU_PERIODO
 
-    elif dados == "vendas_mensal":
-        inicio_mes = hoje_dt.replace(day=1).strftime("%Y-%m-%d")
-        res = consultar_vendas(inicio_mes, hoje)
-        texto = formatar_mensagem_vendas("RELATÓRIO DE VENDAS MENSAL", res)
-        await query.edit_message_text(text=texto, parse_mode="Markdown")
-        return ConversationHandler.END
+    if dados == "voltar_modulo":
+        if cfg["modulo"] == "comercial":
+            return await _mostrar_menu_comercial(query)
+        return await _mostrar_menu_producao(query)
 
-    elif dados == "vendas_todos":
+    # PDF completo: primeiro pergunta se é de hoje ou de ontem
+    if dados == "vendas_todos" and cfg.get("pdf"):
+        teclado = [
+            [
+                InlineKeyboardButton("📅 Hoje", callback_data="pdf_hoje"),
+                InlineKeyboardButton("⏪ Ontem", callback_data="pdf_ontem"),
+            ],
+            [InlineKeyboardButton("⬅️ Voltar", callback_data="pdf_voltar")],
+        ]
+        await query.edit_message_text(
+            text="🌐 *Relatório Completo em PDF*\n\nDe qual dia deseja o relatório?",
+            reply_markup=InlineKeyboardMarkup(teclado),
+            parse_mode="Markdown"
+        )
+        return SUBMENU_PERIODO
+
+    if dados == "pdf_voltar":
+        return await _mostrar_menu_periodo(query, context, relatorio)
+
+    if dados in ("pdf_hoje", "pdf_ontem") and cfg.get("pdf"):
         if _lock_relatorio_pdf.locked():
             await query.answer("⏳ Já há um relatório em geração. Aguarde terminar.", show_alert=True)
-            return SUBMENU_VENDAS
+            return SUBMENU_PERIODO
 
+        data_ref, _ = calcular_periodo(dados[4:])
         chat_id = query.message.chat_id
         message_id = query.message.message_id
         await query.edit_message_text(
-            text="🌐 *Gerando relatório completo de vendas em PDF...*\n"
+            text=f"🌐 *Gerando relatório completo de vendas em PDF ({data_ref:%d/%m/%Y})...*\n"
                  "⏳ Isso pode levar alguns minutos. Os arquivos chegarão neste chat.",
             parse_mode="Markdown"
         )
         # Roda em segundo plano para não travar o bot enquanto o relatório é gerado
         context.application.create_task(
-            _gerar_e_enviar_pdf(context.bot, chat_id, message_id, hoje_dt)
+            _gerar_e_enviar_pdf(context.bot, chat_id, message_id, data_ref)
         )
         return ConversationHandler.END
+
+    if dados.startswith("per_") and dados[4:] in PERIODOS:
+        codigo = dados[4:]
+        inicio, fim = calcular_periodo(codigo)
+        await query.edit_message_text(text="⏳ Consultando...")
+
+        # A consulta ao banco é bloqueante: roda em thread para não travar o bot
+        resultado = await asyncio.to_thread(cfg["consultar"], inicio.isoformat(), fim.isoformat())
+        titulo = f"{cfg['titulo']} - {PERIODOS[codigo][1].upper()} ({formatar_intervalo(inicio, fim)})"
+        await query.edit_message_text(text=cfg["formatar"](titulo, resultado), parse_mode="Markdown")
+        return ConversationHandler.END
+
+    return SUBMENU_PERIODO
 
 
 async def _gerar_e_enviar_pdf(bot, chat_id, message_id, data_ref):
@@ -238,14 +292,8 @@ async def tratar_menu_producao(update: Update, context: ContextTypes.DEFAULT_TYP
 
     if dados == "voltar_inicio":
         return await entrada_mensagem(update, context)
-
     elif dados == "prod_geral":
-        hoje_dt = datetime.date.today()
-        hoje = hoje_dt.strftime("%Y-%m-%d")
-        dados_prod = executar_consultas_producao(hoje, hoje)
-        msg = formatar_mensagem_producao(f"RESUMO DE PRODUÇÃO DIÁRIO ({hoje_dt.strftime('%d/%m/%Y')})", dados_prod)
-        await query.edit_message_text(text=msg, parse_mode="Markdown")
-        return ConversationHandler.END
+        return await _mostrar_menu_periodo(query, context, "producao")
 
 
 async def cancelar(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -280,7 +328,7 @@ def main():
         states={
             MENU_PRINCIPAL: [CallbackQueryHandler(tratar_menu_principal)],
             MENU_COMERCIAL: [CallbackQueryHandler(tratar_menu_comercial)],
-            SUBMENU_VENDAS: [CallbackQueryHandler(tratar_submenu_vendas)],
+            SUBMENU_PERIODO: [CallbackQueryHandler(tratar_submenu_periodo)],
             MENU_PRODUCAO: [CallbackQueryHandler(tratar_menu_producao)],
         },
         fallbacks=[
